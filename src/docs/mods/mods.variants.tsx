@@ -1,33 +1,34 @@
-import { presetGpnDefault, Theme, ThemePreset } from '@consta/uikit/Theme';
+import { knobSelect } from '@consta/stand';
+import { reatomFactoryComponent } from '@consta/uikit/__internal__/src/utils/state/reatomFactoryComponent';
+import { presetGpnDefault, Theme } from '@consta/uikit/Theme';
+import { computed } from '@reatom/core';
 import React from 'react';
 
+import { colors } from './__mocks__/data';
 import { ExampleVariants } from './examples/ExampleVariants';
-import { useVariants } from './useVariants';
 
-const Variants = () => {
-  const { color, ...mods } = useVariants();
+export default reatomFactoryComponent(() => {
+  const colorAtom = knobSelect('color', colors, colors[0]);
 
-  const preset: ThemePreset = {
-    ...presetGpnDefault,
-    ...mods,
-    ...(color
-      ? {
-          color: {
-            primary: color,
-            invert: color,
-            accent: color,
-          },
-        }
-      : {}),
-  };
+  const preset = computed(() => {
+    const color = colorAtom();
+    return {
+      ...presetGpnDefault,
+      ...(color
+        ? {
+            color: {
+              primary: color,
+              invert: color,
+              accent: color,
+            },
+          }
+        : {}),
+    };
+  });
 
-  console.log(preset);
-
-  return (
-    <Theme preset={preset}>
+  return () => (
+    <Theme preset={preset()}>
       <ExampleVariants />
     </Theme>
   );
-};
-
-export default Variants;
+});
