@@ -1,0 +1,26 @@
+.Theme_control_gpnDefault{
+--control-border-width: var(--control-border-width-s);
+--control-border-width-m: 2px;
+--control-border-width-s: 1px;
+--control-box-size-l: 20px;
+--control-box-size-m: 16px;
+--control-box-size-s: 12px;
+--control-height-l: 48px;
+--control-height-m: 40px;
+--control-height-s: 32px;
+--control-height-xs: 24px;
+--control-radius: var(--radius-control-default-m);
+--control-space-l: 24px;
+--control-space-m: 20px;
+--control-space-s: 16px;
+--control-space-xs: 12px;
+--control-text-size-l: 18px;
+--control-text-size-m: 16px;
+--control-text-size-s: 14px;
+--control-text-size-xs: 12px;
+--radius-control-brick-none: 0px;
+--radius-control-default-l: 8px;
+--radius-control-default-m: 4px;
+--radius-control-default-s: 2px;
+--radius-control-round-pill: 9999px;
+}

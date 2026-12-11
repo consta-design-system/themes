@@ -1,9 +1,8 @@
 import {
-  lstat,
   mkdtemp,
   pathExists,
-  readdir,
   readFile,
+  readJSONSync,
   remove,
   writeFile,
 } from 'fs-extra';
@@ -11,316 +10,235 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import {
-  type ThemeJs,
+  type ThemeExport,
   buildFontFace,
-  collectTokens,
+  buildTarget,
+  buildTokenIndex,
+  filterTokens,
+  formatCss,
   generateTheme,
-  getReferencePath,
-  ObjectToCss,
-  readAllBridgeFiles,
-  resolveFontFamily,
-  resolveValue,
-  setColorCssVariables,
-  THEME_BRIDGE_FILE,
+  getFirstFontFamily,
+  getResolvedValue,
+  getTargetModes,
+  renameAlphaVar,
+  resolveDeclarationValue,
+  resolveTokenValue,
+  withUnit,
 } from '../ciFigmaThemeTransform';
 
 const ROOT = join(__dirname, '..');
-const MOCK_TOKENS = join(ROOT, '__mocks__', 'figmaExport');
-const BRIDGES = join(ROOT, 'cssBridges');
-const FONTS = join(ROOT, 'fonts');
+const MOCK_TOKENS = join(ROOT, '__mocks__', 'figmaExportNew');
+const TOKENS_FILE = join(MOCK_TOKENS, 'consta-neo.new.tokens.json');
 
-const toRelative = (dir: string, full: string) =>
-  full
-    .split(join(dir, ''))
-    .pop()!
-    .replace(/^[/\\]/, '');
+const themeExport = readJSONSync(TOKENS_FILE) as ThemeExport;
+const tokenIndex = buildTokenIndex(themeExport.collections);
+const targets = themeExport.exports!.css!.targets!;
 
-/** Рекурсивно собирает относительные пути файлов внутри директории. */
-const collectRelativeFiles = async (dir: string): Promise<string[]> => {
-  const out: string[] = [];
-  const walk = async (current: string): Promise<void> => {
-    const entries = await readdir(current);
-    await Promise.all(
-      entries.map(async (entry) => {
-        const full = join(current, entry);
-        const stat = await lstat(full);
-        if (stat.isDirectory()) {
-          await walk(full);
-        } else {
-          out.push(toRelative(dir, full));
-        }
-      }),
+describe('renameAlphaVar', () => {
+  it('переименовывает --alpha-N в --color-alpha-N', () => {
+    expect(renameAlphaVar('--alpha-6')).toBe('--color-alpha-6');
+    expect(renameAlphaVar('--color-scale-accent-500')).toBe(
+      '--color-scale-accent-500',
     );
-  };
-  await walk(dir);
-  return out.sort();
-};
-
-const readCss = (dir: string, rel: string) => readFile(join(dir, rel), 'utf8');
-
-describe('generateTheme (интеграция)', () => {
-  let outDir: string;
-
-  beforeEach(async () => {
-    outDir = await mkdtemp(join(tmpdir(), 'ci-figma-theme-'));
-  });
-
-  afterEach(async () => {
-    await remove(outDir);
-  });
-
-  it('с addLegacyBridge собирает мосты в отдельный модификатор bridge', async () => {
-    await generateTheme(
-      {
-        path: MOCK_TOKENS,
-        file: 'consta-neo.tokens.json',
-        output: outDir,
-        bridges: BRIDGES,
-        fonts: FONTS,
-        addLegacyBridge: true,
-        clean: false,
-      },
-      () => undefined,
-    );
-
-    const files = await collectRelativeFiles(outDir);
-
-    // Модификатор base остаётся собственным файлом.
-    expect(files.some((f) => f.includes('Theme_base_'))).toBe(true);
-
-    // Мосты собраны в отдельный файл Theme_bridge_default.css.
-    const bridgeFile = files.find((f) => f.includes(THEME_BRIDGE_FILE))!;
-    expect(bridgeFile).toBeDefined();
-    const bridgeCss = await readCss(outDir, bridgeFile);
-    expect(bridgeCss).toContain('--color-bg-default');
-
-    // В файлах своих модификаторов мосты больше не подмешиваются.
-    const colorLight = files.find((f) => f.endsWith('Theme_color_light.css'))!;
-    const css = await readCss(outDir, colorLight);
-    expect(css).not.toContain('--color-bg-default');
-  }, 120000);
-
-  it('без addLegacyBridge не раскидывает base и не добавляет мосты', async () => {
-    await generateTheme(
-      {
-        path: MOCK_TOKENS,
-        file: 'consta-neo.tokens.json',
-        output: outDir,
-        bridges: BRIDGES,
-        fonts: FONTS,
-        addLegacyBridge: false,
-        clean: false,
-      },
-      () => undefined,
-    );
-
-    const files = await collectRelativeFiles(outDir);
-    // Есть файл модификатора base.
-    expect(files.some((f) => f.includes('Theme_base_'))).toBe(true);
-    // Мосты не подмешаны: в Theme_color_light.css нет старых bridge-переменных.
-    const colorLight = files.find((f) => f.endsWith('Theme_color_light.css'))!;
-    const css = await readCss(outDir, colorLight);
-    expect(css).not.toContain('--color-bg-default');
-  }, 120000);
-
-  it('добавляет @font-face только туда, где семейство задано литерально', async () => {
-    await generateTheme(
-      {
-        path: MOCK_TOKENS,
-        file: 'consta-neo.tokens.json',
-        output: outDir,
-        bridges: BRIDGES,
-        fonts: FONTS,
-        addLegacyBridge: false,
-        clean: false,
-      },
-      () => undefined,
-    );
-
-    const baseFile = join(outDir, '_base', 'Theme_base_default.css');
-    const typoFile = join(outDir, '_typo', 'Theme_typo_default.css');
-
-    // В base переменная --base-typo-family-primary объявлена литеральным
-    // списком ("Inter, ...") — сюда @font-face добавляются.
-    expect(await pathExists(baseFile)).toBe(true);
-    expect(await readCss(outDir, '_base/Theme_base_default.css')).toContain(
-      '@font-face',
-    );
-
-    // В typo значения --typo-global-family-* ссылаются на другие переменные
-    // (var(--base-typo-family-primary)) — @font-face сюда не добавляются.
-    expect(await pathExists(typoFile)).toBe(true);
-    expect(await readCss(outDir, '_typo/Theme_typo_default.css')).not.toContain(
-      '@font-face',
-    );
-  }, 120000);
-
-  it('объединяет токены из нескольких *.tokens.json файлов по модификаторам', async () => {
-    await writeFile(
-      join(outDir, 'space.tokens.json'),
-      JSON.stringify({
-        space: {
-          m: {
-            default: { $type: 'dimension', $value: { value: 8, unit: 'px' } },
-          },
-        },
-      }),
-    );
-    await writeFile(
-      join(outDir, 'color.tokens.json'),
-      JSON.stringify({
-        color: {
-          bg: { light: { $type: 'color', $value: '#ffffff' } },
-        },
-      }),
-    );
-
-    await generateTheme(
-      {
-        path: outDir,
-        file: 'consta-neo.tokens.json',
-        output: join(outDir, 'out'),
-        bridges: BRIDGES,
-        fonts: FONTS,
-        addLegacyBridge: false,
-        clean: false,
-      },
-      () => undefined,
-    );
-
-    const files = await collectRelativeFiles(join(outDir, 'out'));
-    expect(files.some((f) => f.includes('Theme_space_default.css'))).toBe(true);
-    expect(files.some((f) => f.includes('Theme_color_light.css'))).toBe(true);
-
-    const spaceCss = await readCss(
-      join(outDir, 'out'),
-      files.find((f) => f.endsWith('Theme_space_default.css'))!,
-    );
-    expect(spaceCss).toContain('--space-m: 8px;');
-  }, 120000);
-});
-
-describe('resolveValue', () => {
-  it('превращает ссылку {a.b.c} в var(--a-b-c)', () => {
-    expect(resolveValue('dimension', '{base.space.m}')).toBe(
-      'var(--base-space-m)',
-    );
-  });
-
-  it('число возвращает строкой', () => {
-    expect(resolveValue('fontWeight', 700)).toBe('700');
-  });
-
-  it('cubicBezier собирает cubic-bezier(...)', () => {
-    expect(resolveValue('cubicBezier', [0.2, 0, 0, 1])).toBe(
-      'cubic-bezier(0.2,0,0,1)',
-    );
-  });
-
-  it('fontFamily берёт имена в кавычки при наличии пробела', () => {
-    expect(resolveValue('fontFamily', ['Inter', 'Roboto Mono'])).toBe(
-      'Inter, "Roboto Mono"',
-    );
-  });
-
-  it('dimension добавляет единицу', () => {
-    expect(resolveValue('dimension', { value: 16, unit: 'px' })).toBe('16px');
-  });
-
-  it('duration добавляет единицу', () => {
-    expect(resolveValue('duration', { value: 500, unit: 'ms' })).toBe('500ms');
-  });
-
-  it('цвет без каналов возвращает hex', () => {
-    expect(resolveValue('color', { hex: '#ffffff' })).toBe('#ffffff');
-  });
-
-  it('строковый тип переносится как есть', () => {
-    expect(resolveValue('string', 'opacity-50')).toBe('opacity-50');
   });
 });
 
-describe('getReferencePath', () => {
-  it('распознаёт ссылку {a.b.c}', () => {
-    expect(getReferencePath('{base.space.m}')).toBe('base.space.m');
+describe('withUnit', () => {
+  it('подставляет unit после значения', () => {
+    expect(withUnit(14, 'px')).toBe('14px');
+    expect(withUnit(8, '%')).toBe('8%');
+    expect(withUnit(1.6, 'em')).toBe('1.6em');
   });
 
-  it('возвращает null для литерала', () => {
-    expect(getReferencePath('16px')).toBeNull();
-    expect(getReferencePath(123)).toBeNull();
+  it('без unit возвращает значение как есть', () => {
+    expect(withUnit(400, null)).toBe('400');
+    expect(withUnit('#FFFFFF', undefined)).toBe('#FFFFFF');
+  });
+
+  it('пустое значение даёт пустую строку', () => {
+    expect(withUnit(undefined, 'px')).toBe('');
+    expect(withUnit(null, 'px')).toBe('');
   });
 });
 
-describe('setColorCssVariables', () => {
-  it('раскладывает цвет на каналы -l/-c/-h/-a и oklch()', () => {
-    const theme: ThemeJs = { Theme_color_light: {} };
-    setColorCssVariables(theme, 'Theme_color_light', '--color-blue-500', {
-      colorSpace: 'oklch',
-      components: [0.5, 0.2, 250],
-      alpha: 0.8,
-    });
+describe('getFirstFontFamily', () => {
+  it('берёт первое семейство и снимает кавычки', () => {
+    expect(getFirstFontFamily("'Inter', -apple-system, sans-serif")).toBe(
+      'Inter',
+    );
+    expect(getFirstFontFamily('source-code-pro, Menlo, monospace')).toBe(
+      'source-code-pro',
+    );
+    expect(getFirstFontFamily('"Source Code Pro"')).toBe('Source Code Pro');
+  });
 
-    expect(theme.Theme_color_light).toEqual({
-      '--color-blue-500-l': '0.5',
-      '--color-blue-500-c': '0.2',
-      '--color-blue-500-h': '250',
-      '--color-blue-500-a': '0.8',
-      '--color-blue-500':
-        'oklch(var(--color-blue-500-l) var(--color-blue-500-c) var(--color-blue-500-h) / var(--color-blue-500-a))',
+  it('возвращает null для пустого значения и var()', () => {
+    expect(getFirstFontFamily('')).toBeNull();
+    expect(getFirstFontFamily('var(--font-primary)')).toBeNull();
+  });
+});
+
+describe('formatCss', () => {
+  it('формирует блок селектора с отсортированными объявлениями', () => {
+    expect(
+      formatCss('.Theme_space_gpnDefault', {
+        '--space-m': '16px',
+        '--space-2xs': '4px',
+      }),
+    ).toBe(`.Theme_space_gpnDefault{
+--space-2xs: 4px;
+--space-m: 16px;
+}`);
+  });
+});
+
+describe('getResolvedValue', () => {
+  it('возвращает resolvedValue токена для режима', () => {
+    const token =
+      themeExport.collections['semantic-typography'].tokens[
+        'typography/body/font-size'
+      ];
+    expect(getResolvedValue(token, 's')).toBe(14);
+    expect(getResolvedValue(token, 'l')).toBe(18);
+  });
+});
+
+describe('getTargetModes', () => {
+  it('берёт режимы из modifiers по modifier-у target-а', () => {
+    expect(
+      getTargetModes(targets['color-gpnDefault'], themeExport.modifiers),
+    ).toEqual({ 'primitives': 'default', 'semantic-color': 'light' });
+    expect(
+      getTargetModes(targets['color-gpnDark'], themeExport.modifiers),
+    ).toEqual({ 'primitives': 'default', 'semantic-color': 'dark' });
+  });
+
+  it('использует target.modes, если modifier-а нет (base)', () => {
+    expect(getTargetModes(targets.base, themeExport.modifiers)).toEqual({
+      primitives: 'default',
     });
   });
-
-  it('для ссылки {a.b.c} каналы ссылаются на каналы цели', () => {
-    const theme: ThemeJs = { Theme_color_light: {} };
-    setColorCssVariables(
-      theme,
-      'Theme_color_light',
-      '--color-foo',
-      '{base.foo}',
-    );
-    expect(theme.Theme_color_light['--color-foo-l']).toBe('var(--base-foo-l)');
-  });
 });
 
-describe('readAllBridgeFiles', () => {
-  it('объединяет объявления всех cssBridges/*.css в один словарь', async () => {
-    const bridges = await readAllBridgeFiles(BRIDGES);
-
-    // Переменная из color.css присутствует.
-    expect(bridges['--color-bg-default']).toBe(
-      'var(--color-global-surface-view-primary)',
-    );
-    // Объединение происходит по нескольким файлам папки.
-    expect(Object.keys(bridges).length).toBeGreaterThan(10);
-  });
-
-  it('возвращает пустой объект для несуществующей папки', async () => {
-    expect(await readAllBridgeFiles('/no/such/path')).toEqual({});
-    expect(await readAllBridgeFiles(undefined)).toEqual({});
-  });
-});
-
-describe('collectTokens', () => {
-  it('группирует токены по файлам модификаторов', () => {
-    const theme: ThemeJs = {};
-    collectTokens(
-      {
-        space: {
-          m: {
-            default: {
-              $type: 'dimension',
-              $value: { value: 16, unit: 'px' },
-            },
-          },
-        },
-      },
-      [],
-      theme,
-    );
-
-    expect(theme.Theme_space_default).toEqual({
-      '--space-m': '16px',
+describe('filterTokens', () => {
+  it('include.all возвращает все токены', () => {
+    const all = filterTokens(themeExport.collections['semantic-color'], {
+      all: true,
     });
+    expect(all.length).toBe(
+      Object.keys(themeExport.collections['semantic-color'].tokens).length,
+    );
+  });
+
+  it('include.prefix фильтрует по префиксу ключа', () => {
+    const alpha = filterTokens(themeExport.collections.primitives, {
+      prefix: 'alpha/',
+    });
+    expect(alpha.length).toBeGreaterThan(0);
+    alpha.forEach(([key]) => expect(key.startsWith('alpha/')).toBe(true));
+  });
+});
+
+describe('resolveTokenValue', () => {
+  it('цвет без alpha инлайнит resolvedValue примитива (hex)', () => {
+    const token =
+      themeExport.collections['semantic-color'].tokens['color/bg/default'];
+    expect(resolveTokenValue(token, 'light', tokenIndex)).toBe('#FFFFFF');
+  });
+
+  it('цвет с alphaReference использует relative-rgb и var(--color-alpha-N)', () => {
+    const token =
+      themeExport.collections['semantic-color'].tokens['color/bg/ghost'];
+    expect(resolveTokenValue(token, 'light', tokenIndex)).toBe(
+      'rgb(from #000000 r g b / var(--color-alpha-8))',
+    );
+  });
+
+  it('ссылка semantic->semantic превращается в var(--…)', () => {
+    const token =
+      themeExport.collections['semantic-color'].tokens[
+        'color/control-ghost/bg-border'
+      ];
+    expect(resolveTokenValue(token, 'light', tokenIndex)).toBe(
+      'var(--color-control-bg-border-default)',
+    );
+  });
+
+  it('dimension примитива инлайнится с unit токена', () => {
+    const token =
+      themeExport.collections['semantic-metrics'].tokens['control/height/m'];
+    expect(resolveTokenValue(token, 'default', tokenIndex)).toBe('40px');
+  });
+
+  it('string при stringFormat=quoted берётся в кавычки', () => {
+    const token =
+      themeExport.collections['semantic-typography'].tokens[
+        'typography/body/font-family'
+      ];
+    expect(resolveTokenValue(token, 'm', tokenIndex, 'quoted')).toBe('"Inter"');
+  });
+
+  it('alpha-примитив выводится с unit %', () => {
+    const token = themeExport.collections.primitives.tokens['alpha/8'];
+    expect(resolveTokenValue(token, 'default', tokenIndex)).toBe('8%');
+  });
+});
+
+describe('resolveDeclarationValue', () => {
+  it('emit:var превращается в var(--…)', () => {
+    const decl = targets['color-gpnDefault'].declarations[0];
+    expect(resolveDeclarationValue(decl, tokenIndex)).toBe(
+      'var(--color-border-default)',
+    );
+  });
+
+  it('emit:resolved инлайнит resolvedValue (шрифтовой стек)', () => {
+    const decl = targets['font-gpnDefault'].declarations.find(
+      (d) => d.name === '--font-primary',
+    )!;
+    expect(resolveDeclarationValue(decl, tokenIndex)).toContain("'Inter'");
+    expect(resolveDeclarationValue(decl, tokenIndex)).toContain(
+      '-apple-system',
+    );
+  });
+
+  it('compose:shadow собирает box-shadow из слоёв через var()', () => {
+    const decl = targets['shadow-gpnDefault'].declarations.find(
+      (d) => d.name === '--shadow-group',
+    )!;
+    const value = resolveDeclarationValue(decl, tokenIndex);
+    expect(value).toContain('var(--shadow-group-1-offset-x)');
+    expect(value).toContain('var(--shadow-group-1-blur)');
+    expect(value).toContain('var(--color-shadow-group-1)');
+    expect(value).toContain(', ');
+  });
+});
+
+describe('buildTarget (color)', () => {
+  it('выводит alpha-коллекцию с переименованием и инлайнит примитивы', () => {
+    const built = buildTarget(
+      targets['color-gpnDefault'],
+      themeExport,
+      tokenIndex,
+    );
+    expect(built.declarations['--color-alpha-8']).toBe('8%');
+    // Переменные набора primitives (кроме alpha) в CSS не выводятся.
+    expect(built.declarations['--color-scale-neutral-1300']).toBeUndefined();
+    expect(built.declarations['--color-bg-ghost']).toBe(
+      'rgb(from #000000 r g b / var(--color-alpha-8))',
+    );
+    expect(built.declarations['--color-bg-border']).toBe(
+      'var(--color-border-default)',
+    );
+    expect(built.fontFamilies.size).toBe(0);
+  });
+
+  it('для typography собирает семейства шрифтов', () => {
+    const built = buildTarget(targets['typography-m'], themeExport, tokenIndex);
+    expect(built.declarations['--typography-body-font-size']).toBe('16px');
+    expect(built.declarations['--typography-body-font-family']).toBe('"Inter"');
+    expect(built.fontFamilies.has('Inter')).toBe(true);
+    expect(built.fontFamilies.has('Source Code Pro')).toBe(true);
   });
 });
 
@@ -342,36 +260,109 @@ describe('buildFontFace', () => {
   });
 });
 
-describe('resolveFontFamily', () => {
-  it('разворачивает цепочку ссылок до литерального списка', () => {
-    const vars = {
-      '--base-typo-family-primary': 'var(--typo-family)',
-      '--typo-family': 'Inter, -apple-system, sans-serif',
-    };
-    expect(resolveFontFamily('var(--base-typo-family-primary)', vars)).toBe(
-      'Inter',
+describe('generateTheme (интеграция, consta-theme v3)', () => {
+  let outDir: string;
+  let fontsDir: string;
+
+  beforeEach(async () => {
+    outDir = await mkdtemp(join(tmpdir(), 'ci-figma-theme-'));
+    fontsDir = await mkdtemp(join(tmpdir(), 'ci-figma-fonts-'));
+    // Локальные заглушки шрифтов, чтобы генерация не ходила в сеть.
+    await writeFile(join(fontsDir, 'Inter-400.woff2'), 'x');
+    await writeFile(join(fontsDir, 'source-code-pro-400.woff2'), 'x');
+    await writeFile(join(fontsDir, 'Source Code Pro-400.woff2'), 'x');
+  });
+
+  afterEach(async () => {
+    await remove(outDir);
+    await remove(fontsDir);
+  });
+
+  it('генерирует CSS-файлы по exports.css.targets', async () => {
+    await generateTheme(
+      { path: MOCK_TOKENS, output: outDir, fonts: fontsDir, clean: true },
+      () => undefined,
     );
-  });
 
-  it('возвращает null при цикле ссылок', () => {
-    const vars = {
-      '--a': 'var(--b)',
-      '--b': 'var(--a)',
-    };
-    expect(resolveFontFamily('var(--a)', vars)).toBeNull();
-  });
+    // Target base состоит только из примитивов (graphics/size) — не выводится.
+    expect(await pathExists(join(outDir, 'Theme.css'))).toBe(false);
 
-  it('возвращает null для висячей ссылки', () => {
-    expect(resolveFontFamily('var(--missing)', {})).toBeNull();
-  });
-});
-
-describe('ObjectToCss', () => {
-  it('формирует класс с объявлениями переменных', () => {
-    expect(ObjectToCss({ '--space-m': '16px' }, 'Theme_space_default')).toBe(
-      `.Theme_space_default{
---space-m: 16px;
-}`,
+    const colorDefault = await readFile(
+      join(outDir, '_color', 'Theme_color_gpnDefault.css'),
+      'utf8',
     );
-  });
+    expect(colorDefault).toContain('.Theme_color_gpnDefault{');
+    expect(colorDefault).toContain('--color-alpha-8: 8%;');
+    // Ни одна переменная набора primitives, кроме alpha, не попадает в CSS.
+    expect(colorDefault).not.toContain('--color-scale-');
+    expect(colorDefault).toContain(
+      'rgb(from #000000 r g b / var(--color-alpha-8))',
+    );
+    expect(colorDefault).toContain(
+      '--color-bg-border: var(--color-border-default);',
+    );
+
+    const colorDark = await readFile(
+      join(outDir, '_color', 'Theme_color_gpnDark.css'),
+      'utf8',
+    );
+    expect(colorDark).toContain('.Theme_color_gpnDark{');
+
+    const size = await readFile(
+      join(outDir, '_size', 'Theme_size_gpnDefault.css'),
+      'utf8',
+    );
+    expect(size).toContain('--size-text-2xs: 10px;');
+    // Примитивы (text/font-weight) в CSS не выводятся.
+    expect(size).not.toContain('--font-weight-text-');
+
+    const typo = await readFile(
+      join(outDir, '_typography', 'Theme_typography_m.css'),
+      'utf8',
+    );
+    expect(typo).toContain('--typography-body-font-size: 16px;');
+    expect(typo).toContain('--typography-body-font-family: "Inter";');
+    expect(typo).toContain('@font-face');
+    expect(
+      await pathExists(join(outDir, '_typography', 'Inter-400.woff2')),
+    ).toBe(true);
+
+    const font = await readFile(
+      join(outDir, '_font', 'Theme_font_gpnDefault.css'),
+      'utf8',
+    );
+    expect(font).toContain("--font-primary: 'Inter', -apple-system");
+    expect(font).toContain('@font-face');
+    expect(await pathExists(join(outDir, '_font', 'Inter-400.woff2'))).toBe(
+      true,
+    );
+
+    const shadow = await readFile(
+      join(outDir, '_shadow', 'Theme_shadow_gpnDefault.css'),
+      'utf8',
+    );
+    expect(shadow).toContain('--shadow-group:');
+    expect(shadow).toContain('var(--shadow-group-1-offset-x)');
+  }, 120000);
+
+  it('падает, если в папке нет ни одного consta-theme v3 экспорта', async () => {
+    await writeFile(
+      join(outDir, 'legacy.tokens.json'),
+      JSON.stringify({
+        color: { bg: { light: { $type: 'color', $value: '#fff' } } },
+      }),
+    );
+
+    await expect(
+      generateTheme(
+        {
+          path: outDir,
+          output: join(outDir, 'out'),
+          fonts: fontsDir,
+          clean: true,
+        },
+        () => undefined,
+      ),
+    ).rejects.toThrow(/consta-theme v3/);
+  }, 120000);
 });

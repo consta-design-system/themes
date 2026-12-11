@@ -1,50 +1,46 @@
-// Генератор CSS-тем из Design Tokens (DTCG 2025.10), выгруженных из Figma.
+// Генератор CSS-тем из Design Tokens в формате «consta-theme» (schemaVersion 3),
+// выгруженных из Figma (см. __mocks__/figmaExportNew/consta-neo.new.tokens.json).
 //
 // Запуск в dev (babel компилирует .ts -> .js):
 //   yarn theme:generate
 // или вручную:
 //   yarn babel src/ci/ciFigmaThemeTransform/ciFigmaThemeTransform.ts --out-file src/ci/ciFigmaThemeTransform/ciFigmaThemeTransform.js
-//   node ./src/ci/ciFigmaThemeTransform/ciFigmaThemeTransform.js --path=./src/ci/ciFigmaThemeTransform/__mocks__/figmaExport --output=./src/theme --addLegacyBridge
-//
-// Флаг --addLegacyBridge:
-//   * добавляет мост совместимости как отдельный модификатор bridge:
-//     все CSS-файлы из папки --bridges (cssBridges/*.css) объединяются
-//     в один файл Theme_bridge_default.css;
-//   * модификатор base при этом обрабатывается как обычно и остаётся
-//     собственным файлом Theme_base_*.css.
-//
-// Флаг --bridges=<path>: путь к папке с CSS-файлами мостов (*.css).
-// Объявления всех файлов папки собираются в модификатор bridge.
-// По умолчанию используется папка cssBridges.
+//   node ./src/ci/ciFigmaThemeTransform/ciFigmaThemeTransform.js --path=./src/ci/ciFigmaThemeTransform/__mocks__/figmaExportNew --output=./src/theme
 //
 // Флаг --clean: полностью очищает папку экспорта перед генерацией,
 // чтобы удалить устаревшие файлы прошлых запусков.
 //
-// Принцип разбиения на файлы:
-//   Первый сегмент пути — модификатор темы, последний сегмент — значение модификатора.
-//   На каждую пару «модификатор + значение» создаётся отдельный CSS-файл.
+// ---------------------------------------------------------------------------
+// Структура входного файла (consta-theme v3):
+//   * collections   — наборы токенов: primitives, semantic-color, semantic-metrics,
+//                     semantic-typography. У каждого токена: type, unit, cssName,
+//                     values (значение на каждый режим коллекции), order.
+//   * modifiers     — оси модификаторов (color, typography, control, font, size,
+//                     space, shadow) и их варианты; вариант задаёт режим каждой
+//                     коллекции: { color: { gpnDefault: { modes: { primitives:
+//                     'default', 'semantic-color': 'light' } } } }.
+//   * exports.css.targets — явный план генерации: для каждого выходного файла
+//                     указаны file, selector, modifier (или modes), sources
+//                     (какие токены включать) и declarations (совместимость).
 //
-//   Примеры:
-//     base.border.width.1.default      -> Theme_base_default.css,  переменная --base-border-width-1
-//     color.control.border.focus.light -> Theme_color_light.css,   переменная --color-control-border-focus
+// Генерация идёт строго по exports.css.targets: на каждый target создаётся один
+// CSS-файл с указанным селектором. Токены собираются из sources (по коллекции,
+// include.all / include.prefix и режиму target-а).
 //
-// Поддерживаемые типы:
-//   color        { colorSpace, components, alpha, hex }        -> каналы -l/-c/-h/-a + oklch(var(-l) var(-c) var(-h) / var(-a))
-//   dimension    { value, unit }                               -> "1px"
-//   duration     { value, unit }                               -> "500ms"
-//   cubicBezier  [a, b, c, d]                                  -> cubic-bezier(a, b, c, d)
-//   fontFamily   ["Inter", "-apple-system", ...]               -> "Inter", -apple-system, ...
-//   string                                                      -> строка как есть
-//   number / fontWeight                                         -> число
+// Правила преобразования значений:
+//   * unit токена подставляется после значения: 14 + "px" -> "14px".
+//   * ссылка на другой семантический токен -> var(--…).
+//   * ссылка на примитив -> значение примитива инлайнится; переменные набора
+//     primitives в итоговый CSS не выводятся (кроме alpha).
+//   * цвет с alphaReference -> rgb(from <hex примитива> r g b / var(--color-alpha-N)).
+//     Коллекция alpha выводится в color-файлы с переименованием --alpha-N -> --color-alpha-N.
+//   * строки при stringFormat: "quoted" берутся в кавычки.
+//   * составные тени (compose: "shadow") собираются в box-shadow из слоёв.
 //
-// Любой тип может иметь значение-ссылку на другую переменную вида "{a.b.c}":
-//   {base.border.width.1} -> var(--base-border-width-1)
-
-// Принцип разбиения на файлы не зависит от количества входных .tokens.json:
-// токены из всех файлов папки --path объединяются и раскладываются по
-// модификаторам так же, как если бы это был единственный файл.
-//
-// TODO: сделать бинарник для вызова из консоли
+// Шрифты: семейства, встречающиеся в файле, скачиваются из Google Fonts
+// (если их нет в локальной папке fonts) и вставляются в итоговый файл
+// блоками @font-face; файлы шрифтов копируются рядом с CSS.
+// ---------------------------------------------------------------------------
 
 import { Command, flags } from '@oclif/command';
 import {
@@ -53,60 +49,143 @@ import {
   lstat,
   pathExists,
   readdir,
-  readFile,
   readJSON,
   remove,
   writeFile,
 } from 'fs-extra';
-import { join } from 'path';
+import { dirname, join } from 'path';
 
 import { DownloadedGoogleFont, downloadGoogleFont } from './googleFonts';
 
-export type ThemeJs = Record<string, Record<string, string>>;
+// ---------------------------------------------------------------------------
+// Типы входного формата
+// ---------------------------------------------------------------------------
 
-const REFERENCE_REGEX = /^\{(.+)\}$/;
-
-export const toVarName = (path: string[]) => `--${path.join('-')}`;
-
-export const parseVarName = (path: string[]) =>
-  `--${path.slice(0, -1).join('-')}`;
-
-export const getFileName = (modifier: string, valueModifier: string) =>
-  `Theme_${modifier}_${valueModifier}`;
-
-// Имя файла моста совместимости, в который собираются все cssBridges/*.css.
-export const THEME_BRIDGE_FILE = 'Theme_bridge_legacy';
-
-/**
- * Возвращает путь ссылки "{a.b.c}" в виде "a.b.c" или null, если это не ссылка.
- */
-export const getReferencePath = (value: any): string | null => {
-  if (typeof value !== 'string') {
-    return null;
-  }
-  const match = REFERENCE_REGEX.exec(value.trim());
-  return match ? match[1] : null;
+export type TokenValue = {
+  value?: unknown;
+  resolvedValue?: unknown;
+  reference?: string;
+  alphaReference?: string;
+  generated?: unknown;
+  formula?: unknown;
 };
 
-const quoteFontFamily = (font: string) => {
-  // Имена с пробелами в font-family нужно брать в кавычки.
-  if (/\s/.test(font)) {
-    return `"${font}"`;
-  }
-  return font;
+export type ThemeToken = {
+  type: string;
+  unit?: string | null;
+  cssName: string;
+  values: Record<string, TokenValue>;
+  order?: number;
 };
 
+export type ThemeCollection = {
+  layer?: string;
+  defaultMode: string;
+  modes?: Record<string, unknown>;
+  cssExport?: string;
+  tokens: Record<string, ThemeToken>;
+};
+
+export type ThemeSource = {
+  collection: string;
+  include?: { all?: boolean; prefix?: string };
+  section?: string;
+  stringFormat?: string;
+};
+
+export type ShadowLayer = {
+  'inset'?: boolean;
+  'offset-x'?: { reference?: string };
+  'offset-y'?: { reference?: string };
+  'blur'?: { reference?: string };
+  'spread'?: { reference?: string };
+  'color'?: { reference?: string };
+};
+
+export type ThemeDeclarationValue = {
+  reference?: string;
+  emit?: 'var' | 'resolved';
+  compose?: string;
+  layers?: ShadowLayer[];
+  unit?: string;
+};
+
+export type ThemeDeclaration = {
+  name: string;
+  value: ThemeDeclarationValue;
+  group?: string;
+  order?: number;
+};
+
+export type ThemeTarget = {
+  file: string;
+  selector: string;
+  modifier?: { axis: string; value: string };
+  modes?: Record<string, string>;
+  sources: ThemeSource[];
+  declarations: ThemeDeclaration[];
+};
+
+export type ThemeExport = {
+  name?: string;
+  namespace?: string;
+  collections: Record<string, ThemeCollection>;
+  modifiers?: Record<string, Record<string, { modes: Record<string, string> }>>;
+  exports?: {
+    css?: {
+      targets?: Record<string, ThemeTarget>;
+      alphaFormat?: string;
+    };
+  };
+};
+
+// ---------------------------------------------------------------------------
+// Константы
+// ---------------------------------------------------------------------------
+
+// Префикс cssName примитивной коллекции alpha.
+export const ALPHA_TOKEN_PREFIX = 'alpha/';
+// Публичное имя alpha-переменной в color-файлах (--alpha-N -> --color-alpha-N).
+export const COLOR_ALPHA_VAR_PREFIX = '--color-alpha-';
+
+// Поддерживаемые расширения шрифтов и соответствующие им CSS-форматы.
+const FONT_FORMATS: Record<string, string> = {
+  woff2: 'woff2',
+  woff: 'woff',
+  ttf: 'truetype',
+  otf: 'opentype',
+};
+
+type FontFile = { name: string; sourcePath: string };
+
+const FONT_FILE_REGEX = /^(.+)-(\d+)\.(woff2|woff|ttf|otf)$/i;
+
+// ---------------------------------------------------------------------------
+// Общие хелперы
+// ---------------------------------------------------------------------------
+
 /**
- * Переменная считается «семейством шрифтов», если в её имени встречаются
- * и признак "typo", и признак "family". Примеры:
- *   --base-typo-family-primary, --typo-global-family-body и т.п.
+ * Переименовывает cssName alpha-примитива в публичное имя color-файла:
+ * --alpha-6 -> --color-alpha-6.
  */
-export const isTypoFamilyVar = (varName: string) =>
-  varName.includes('typo') && varName.includes('family');
+export const renameAlphaVar = (cssName: string): string =>
+  cssName.replace(/^--alpha-/, COLOR_ALPHA_VAR_PREFIX);
+
+/**
+ * Подставляет unit токена после значения: withUnit(14, 'px') -> '14px'.
+ * Пустой unit оставляет значение без изменений.
+ */
+export const withUnit = (value: unknown, unit?: string | null): string => {
+  if (value === undefined || value === null) {
+    return '';
+  }
+  const str = `${value}`;
+  return unit ? `${str}${unit}` : str;
+};
 
 /**
  * Достаёт первое имя семейства из значения font-family.
- * "Inter, -apple-system, ..." -> "Inter".
+ * "'Inter', -apple-system, ..." -> "Inter".
  * Ссылки вида "var(--…)" не являются литеральным списком — возвращаем null.
  */
 export const getFirstFontFamily = (value: string): string | null => {
@@ -121,47 +200,17 @@ export const getFirstFontFamily = (value: string): string | null => {
   return first.replace(/^["']|["']$/g, '');
 };
 
-/**
- * По значению переменной семейства шрифтов возвращает имя первого семейства.
- * Значение может быть прямым списком ("Inter, -apple-system, ...") либо ссылкой
- * вида "var(--base-typo-family-primary)" на другую переменную темы. Ссылки
- * разворачиваются через глобальный словарь переменных до тех пор, пока не будет
- * встречен литеральный список. Циклы и висячие ссылки приводят к null.
- */
-export const resolveFontFamily = (
-  value: string,
-  globalVars: Record<string, string>,
-): string | null => {
-  let current = value.trim();
-  const seen = new Set<string>();
-
-  while (current.startsWith('var(')) {
-    const match = /^var\((--[\w-]+)\)$/.exec(current);
-    if (!match || seen.has(match[1])) {
-      return null;
-    }
-    seen.add(match[1]);
-    const next = globalVars[match[1]];
-    if (next === undefined) {
-      return null;
-    }
-    current = next.trim();
+const quoteFontFamily = (font: string) => {
+  // Имена с пробелами в font-family нужно брать в кавычки.
+  if (/\s/.test(font)) {
+    return `"${font}"`;
   }
-
-  return getFirstFontFamily(current);
+  return font;
 };
 
-// Поддерживаемые расширения шрифтов и соответствующие им CSS-форматы.
-const FONT_FORMATS: Record<string, string> = {
-  woff2: 'woff2',
-  woff: 'woff',
-  ttf: 'truetype',
-  otf: 'opentype',
-};
-
-type FontFile = { name: string; sourcePath: string };
-
-const FONT_FILE_REGEX = /^(.+)-(\d+)\.(woff2|woff|ttf|otf)$/i;
+// ---------------------------------------------------------------------------
+// Работа со шрифтами
+// ---------------------------------------------------------------------------
 
 /**
  * Рекурсивно ищет файлы шрифтов указанного семейства в папке fonts
@@ -205,15 +254,7 @@ export const collectFontFiles = async (
 };
 
 /**
- * Формирует блок @font-face для одного начертания:
- *   @font-face {
- *     font-family: Inter;
- *     src:
- *       url('Inter-100.woff2') format('woff2'),
- *       url('Inter-100.woff') format('woff');
- *     font-weight: 100;
- *     font-style: normal;
- *   }
+ * Формирует блок @font-face для одного начертания из локальных файлов.
  * Более современные форматы (woff2) идут первыми.
  */
 export const buildFontFace = (
@@ -250,16 +291,9 @@ export const buildFontFace = (
 
 /**
  * Формирует блок @font-face для скачанной из Google Fonts грани.
- * В отличие от локальных файлов, каждая грань соответствует одному подмножеству
- * глифов (latin, cyrillic и т.д.) и содержит unicode-range, поэтому на одну пару
- * «семейство + вес» может приходиться несколько блоков:
- *   @font-face {
- *     font-family: "Roboto Mono";
- *     font-style: normal;
- *     font-weight: 300;
- *     src: url('Roboto-Mono-300-latin.woff2') format('woff2');
- *     unicode-range: U+0000-00FF, ...;
- *   }
+ * Каждая грань соответствует одному подмножеству глифов (latin, cyrillic и т.д.)
+ * и содержит unicode-range, поэтому на одну пару «семейство + вес» может
+ * приходиться несколько блоков.
  */
 export const buildSubsetFontFace = (
   family: string,
@@ -286,229 +320,390 @@ export const buildSubsetFontFace = (
 };
 
 /**
- * Преобразует значение токена в CSS-значение.
- * Ссылки вида "{a.b.c}" превращаются в var(--a-b-c).
+ * Собирает @font-face для одного семейства: сначала пробует локальные файлы
+ * из папки fonts, иначе скачивает из Google Fonts (с кэшированием в папке fonts).
+ * Файлы шрифтов копируются в fontOutputDir.
  */
-export const resolveValue = ($type: string, $value: any): string => {
-  // Строка: либо ссылка на другую переменную, либо литеральное значение.
-  if (typeof $value === 'string') {
-    const match = REFERENCE_REGEX.exec($value.trim());
-    if (match) {
-      return `var(--${match[1].split('.').join('-')})`;
-    }
-    return $value;
+export const buildFontFacesForFamily = async (
+  family: string,
+  fontsPath: string,
+  fontOutputDir: string,
+  copiedFonts: Set<string>,
+  log: (message: string) => void,
+): Promise<string[]> => {
+  const faces: string[] = [];
+  const copyTasks: Array<Promise<void>> = [];
+
+  const filesByWeight = await collectFontFiles(fontsPath, family);
+
+  if (filesByWeight.size > 0) {
+    filesByWeight.forEach((files, weight) => {
+      faces.push(buildFontFace(family, weight, files));
+      files.forEach((file) => {
+        if (copiedFonts.has(file.name)) {
+          return;
+        }
+        copiedFonts.add(file.name);
+        copyTasks.push(copy(file.sourcePath, join(fontOutputDir, file.name)));
+      });
+    });
+    await Promise.all(copyTasks);
+    return faces;
   }
 
-  // Число (number, fontWeight, а также raw-значения без единиц).
-  if (typeof $value === 'number') {
-    return `${$value}`;
+  // Локальных файлов шрифта нет — пробуем скачать из Google Fonts.
+  let downloaded: DownloadedGoogleFont[] = [];
+  try {
+    downloaded = await downloadGoogleFont(family, fontsPath);
+  } catch (err) {
+    log(
+      `failed to download font "${family}" from Google Fonts: ${
+        err instanceof Error ? err.message : err
+      }`,
+    );
   }
 
-  // Массив: cubic-bezier или font-family.
-  if (Array.isArray($value)) {
-    if ($type === 'cubicBezier') {
-      return `cubic-bezier(${$value.join(',')})`;
+  downloaded.forEach((font) => {
+    faces.push(buildSubsetFontFace(family, font));
+    const filesToCopy: Array<{ name: string; sourcePath: string }> = [
+      { name: font.fileName, sourcePath: font.sourcePath },
+    ];
+    if (font.woffFileName && font.woffSourcePath) {
+      filesToCopy.push({
+        name: font.woffFileName,
+        sourcePath: font.woffSourcePath,
+      });
     }
-    if ($type === 'fontFamily') {
-      return $value.map(quoteFontFamily).join(', ');
-    }
-    return $value.join(', ');
+    filesToCopy.forEach(({ name, sourcePath }) => {
+      if (copiedFonts.has(name)) {
+        return;
+      }
+      copiedFonts.add(name);
+      copyTasks.push(copy(sourcePath, join(fontOutputDir, name)));
+    });
+  });
+
+  if (downloaded.length > 0) {
+    log(`downloaded "${family}" from Google Fonts`);
   }
 
-  if ($value && typeof $value === 'object') {
-    // Цвет (color): { colorSpace, components, alpha, hex }.
-    // Сохраняем в oklch(), всегда указывая альфа-канал.
-    if (Array.isArray($value.components)) {
-      const [lightness, chroma, hue] = $value.components;
-      const alpha = $value.alpha !== undefined ? $value.alpha : 1;
-      return `oklch(${lightness} ${chroma} ${hue} / ${alpha})`;
-    }
-    if (typeof $value.hex === 'string') {
-      return $value.hex;
-    }
+  await Promise.all(copyTasks);
+  return faces;
+};
 
-    // Размерность и длительность (dimension / duration): { value, unit }.
-    if ($value.value !== undefined) {
-      const unit = $value.unit || '';
-      return `${$value.value}${unit}`;
-    }
-  }
+// ---------------------------------------------------------------------------
+// Индексация и резолвинг токенов
+// ---------------------------------------------------------------------------
 
-  return `${$value}`;
+export type IndexedToken = {
+  collectionName: string;
+  key: string;
+  token: ThemeToken;
 };
 
 /**
- * Раскладывает цвет на CSS-переменные каналов -l/-c/-h/-a и собирает итоговую
- * переменную в oklch(). Если значение — ссылка на другую переменную {a.b.c},
- * каналы тоже ссылаются на каналы целевой переменной (…-l/-c/-h/-a).
+ * Строит индекс всех токенов по полному пути "<collection>/<key>"
+ * (например "primitives/color/scale/neutral/1300"), чтобы разрешать ссылки.
  */
-export const setColorCssVariables = (
-  themeJs: ThemeJs,
-  fileName: string,
-  varName: string,
-  $value: any,
-) => {
-  const referencePath = getReferencePath($value);
-
-  let lightness: string;
-  let chroma: string;
-  let hue: string;
-  let alpha: string;
-
-  if (referencePath) {
-    const targetVar = toVarName(referencePath.split('.'));
-    lightness = `var(${targetVar}-l)`;
-    chroma = `var(${targetVar}-c)`;
-    hue = `var(${targetVar}-h)`;
-    alpha = `var(${targetVar}-a)`;
-  } else if (
-    $value &&
-    typeof $value === 'object' &&
-    Array.isArray($value.components)
-  ) {
-    lightness = `${$value.components[0]}`;
-    chroma = `${$value.components[1]}`;
-    hue = `${$value.components[2]}`;
-    alpha = `${$value.alpha !== undefined ? $value.alpha : 1}`;
-  } else {
-    // Нестандартный цвет — fallback через общий резолвер.
-    themeJs[fileName][varName] = resolveValue('color', $value);
-    return;
-  }
-
-  themeJs[fileName][`${varName}-l`] = lightness;
-  themeJs[fileName][`${varName}-c`] = chroma;
-  themeJs[fileName][`${varName}-h`] = hue;
-  themeJs[fileName][`${varName}-a`] = alpha;
-  themeJs[fileName][varName] =
-    `oklch(var(${varName}-l) var(${varName}-c) var(${varName}-h) / var(${varName}-a))`;
+export const buildTokenIndex = (
+  collections: Record<string, ThemeCollection>,
+): Map<string, IndexedToken> => {
+  const index = new Map<string, IndexedToken>();
+  Object.entries(collections).forEach(([collectionName, collection]) => {
+    Object.entries(collection.tokens).forEach(([key, token]) => {
+      index.set(`${collectionName}/${key}`, { collectionName, key, token });
+    });
+  });
+  return index;
 };
 
 /**
- * Рекурсивно обходит дерево токенов. Токеном считается узел с ключом "$type".
- * Первый сегмент пути — модификатор темы, последний — значение модификатора.
+ * Возвращает resolvedValue токена для указанного режима (или первого доступного).
  */
-export const collectTokens = (node: any, path: string[], themeJs: ThemeJs) => {
-  if (node && typeof node === 'object') {
-    if ('$type' in node) {
-      const modifier = path[0];
-      const valueModifier = path[path.length - 1];
-      const fileName = getFileName(modifier, valueModifier);
-      const varName = parseVarName(path);
+export const getResolvedValue = (token: ThemeToken, mode?: string): unknown => {
+  const modes = token.values || {};
+  const keys = Object.keys(modes);
+  const value = mode && modes[mode] ? modes[mode] : modes[keys[0]];
+  return value ? value.resolvedValue : undefined;
+};
 
-      if (!themeJs[fileName]) {
-        themeJs[fileName] = {};
-      }
+/**
+ * Возвращает значение токена для указанного режима (или первого доступного).
+ */
+const getTokenValue = (token: ThemeToken, mode?: string): TokenValue => {
+  const modes = token.values || {};
+  const keys = Object.keys(modes);
+  return mode && modes[mode] ? modes[mode] : modes[keys[0]] || {};
+};
 
-      if (node.$type === 'color') {
-        setColorCssVariables(themeJs, fileName, varName, node.$value);
-      } else {
-        themeJs[fileName][varName] = resolveValue(node.$type, node.$value);
-      }
+/**
+ * Фильтрует токены коллекции по include-правилу источника (all | prefix).
+ * Возвращает записи [key, token] в порядке объявления.
+ */
+export const filterTokens = (
+  collection: ThemeCollection,
+  include?: ThemeSource['include'],
+): Array<[string, ThemeToken]> => {
+  const entries = Object.entries(collection.tokens);
+  if (!include || include.all) {
+    return entries;
+  }
+  if (include.prefix) {
+    return entries.filter(([key]) => key.startsWith(include.prefix!));
+  }
+  return entries;
+};
+
+/**
+ * Определяет режим коллекции для конкретного target-а.
+ * Режимы берутся из modifiers по modifier-у target-а либо из target.modes.
+ */
+export const getTargetModes = (
+  target: ThemeTarget,
+  modifiers?: ThemeExport['modifiers'],
+): Record<string, string> => {
+  if (target.modifier && modifiers) {
+    const axis = modifiers[target.modifier.axis];
+    const variant = axis && axis[target.modifier.value];
+    if (variant && variant.modes) {
+      return variant.modes;
+    }
+  }
+  return target.modes || {};
+};
+
+const applyStringFormat = (
+  value: string,
+  token: ThemeToken,
+  stringFormat?: string,
+): string => {
+  if (stringFormat === 'quoted' && token.type === 'string') {
+    return `"${value}"`;
+  }
+  return value;
+};
+
+/**
+ * Преобразует значение токена в CSS-значение:
+ *   * ссылка на семантический токен -> var(--…);
+ *   * ссылка на примитив -> инлайн resolvedValue примитива (+ unit токена),
+ *     а при наличии alphaReference — rgb(from var(--color-scale-…) r g b /
+ *     var(--color-alpha-N));
+ *   * обычное значение -> resolvedValue + unit.
+ */
+export const resolveTokenValue = (
+  token: ThemeToken,
+  mode: string | undefined,
+  tokenIndex: Map<string, IndexedToken>,
+  stringFormat?: string,
+): string => {
+  const value = getTokenValue(token, mode);
+
+  if (value.reference) {
+    const root = value.reference.split('/')[0];
+    const target = tokenIndex.get(value.reference);
+
+    if (target && root !== 'primitives') {
+      return `var(${target.token.cssName})`;
+    }
+
+    if (target && value.alphaReference) {
+      const alpha = tokenIndex.get(value.alphaReference);
+      const alphaName = alpha ? renameAlphaVar(alpha.token.cssName) : '';
+      // Базовый цвет инлайним (итоговое значение примитива), т.к. переменные
+      // набора primitives в CSS не выводятся.
+      const base = withUnit(getResolvedValue(target.token), target.token.unit);
+      return `rgb(from ${base} r g b / var(${alphaName}))`;
+    }
+
+    if (target) {
+      // Примитив инлайним: примитивы (кроме цветовых шкал и alpha) не выводятся.
+      const resolved = getResolvedValue(target.token);
+      return applyStringFormat(
+        withUnit(resolved, token.unit),
+        token,
+        stringFormat,
+      );
+    }
+  }
+
+  return applyStringFormat(
+    withUnit(value.resolvedValue, token.unit),
+    token,
+    stringFormat,
+  );
+};
+
+/**
+ * Разворачивает объявление target-а в CSS-значение:
+ *   * compose: "shadow" -> box-shadow из слоёв (ссылки через var());
+ *   * emit: "var" -> var(--…);
+ *   * emit: "resolved" -> resolvedValue токена (+ unit).
+ */
+export const resolveDeclarationValue = (
+  declaration: ThemeDeclaration,
+  tokenIndex: Map<string, IndexedToken>,
+): string => {
+  const { value } = declaration;
+
+  if (value.compose === 'shadow') {
+    const layers = value.layers || [];
+    return layers
+      .map((layer) => {
+        const parts: string[] = [];
+        if (layer.inset) {
+          parts.push('inset');
+        }
+        (['offset-x', 'offset-y', 'blur', 'spread'] as const).forEach((key) => {
+          const ref = layer[key];
+          const target = ref && ref.reference && tokenIndex.get(ref.reference);
+          if (target) {
+            parts.push(`var(${target.token.cssName})`);
+          }
+        });
+        const colorTarget =
+          layer.color &&
+          layer.color.reference &&
+          tokenIndex.get(layer.color.reference);
+        if (colorTarget) {
+          parts.push(`var(${colorTarget.token.cssName})`);
+        }
+        return parts.join(' ');
+      })
+      .join(', ');
+  }
+
+  if (value.reference) {
+    const target = tokenIndex.get(value.reference);
+    if (!target) {
+      return '';
+    }
+    if (value.emit === 'var') {
+      return `var(${target.token.cssName})`;
+    }
+    const unit = value.unit || target.token.unit;
+    return withUnit(getResolvedValue(target.token), unit);
+  }
+
+  return '';
+};
+
+// ---------------------------------------------------------------------------
+// Сборка объявлений для target-а
+// ---------------------------------------------------------------------------
+
+export type BuiltTarget = {
+  target: ThemeTarget;
+  declarations: Record<string, string>;
+  fontFamilies: Set<string>;
+};
+
+/**
+ * Собирает объявления (cssName -> значение) для одного target-а:
+ *   * токены из sources (с учётом режима target-а и stringFormat); из набора
+ *     primitives выводятся только alpha (в color-файлы с переименованием
+ *     --alpha-N -> --color-alpha-N), остальные примитивы инлайнятся;
+ *   * явные declarations (совместимость).
+ * Также собирает семейства шрифтов, встречающиеся в файле.
+ */
+export const buildTarget = (
+  target: ThemeTarget,
+  themeExport: ThemeExport,
+  tokenIndex: Map<string, IndexedToken>,
+): BuiltTarget => {
+  const { collections, modifiers } = themeExport;
+  const modes = getTargetModes(target, modifiers);
+  const declarations: Record<string, string> = {};
+  const fontFamilies = new Set<string>();
+
+  target.sources.forEach((source) => {
+    const collection = collections[source.collection];
+    if (!collection) {
       return;
     }
+    const isPrimitives = source.collection === 'primitives';
+    const mode = modes[source.collection] || collection.defaultMode;
 
-    Object.keys(node).forEach((key) => {
-      collectTokens(node[key], [...path, key], themeJs);
-    });
-  }
-};
-
-/**
- * Достаёт имя модификатора из имени файла темы.
- * "Theme_color_light" -> "color".
- */
-export const getModifier = (fileName: string) =>
-  fileName.replace(/^Theme_/, '').replace(/_[^_]+$/, '');
-
-/**
- * Читает CSS-файл моста совместимости для модификатора из папки bridges.
- * Файл должен называться "<modifier>.css" и содержать объявления вида:
- *   --color-bg-default: var(--color-global-surface-view-default-primary);
- * Возвращает словарь объявлений или null, если файла нет / путь не задан.
- */
-export const readBridgeFile = async (
-  bridgesPath: string | undefined,
-  modifier: string,
-): Promise<Record<string, string> | null> => {
-  if (!bridgesPath) {
-    return null;
-  }
-
-  const bridgeFile = join(bridgesPath, `${modifier}.css`);
-
-  if (!(await pathExists(bridgeFile))) {
-    return null;
-  }
-
-  const content = await readFile(bridgeFile, 'utf8');
-  const declarations: Record<string, string> = {};
-
-  // Извлекаем все объявления вида "--name: value;" независимо от обёртки
-  // (:root { … }), комментариев и переносов строк.
-  const declarationRegex = /(--[\w-]+)\s*:\s*([^;]+);/g;
-  let match: RegExpExecArray | null;
-
-  while ((match = declarationRegex.exec(content)) !== null) {
-    const value = match[2].trim();
-    if (value) {
-      declarations[match[1]] = value;
-    }
-  }
-
-  return declarations;
-};
-
-/**
- * Читает все CSS-файлы мостов совместимости из папки bridges (*.css)
- * и объединяет их объявления в один словарь. Если папки нет — возвращает
- * пустой объект.
- */
-export const readAllBridgeFiles = async (
-  bridgesPath: string | undefined,
-): Promise<Record<string, string>> => {
-  const result: Record<string, string> = {};
-
-  if (!bridgesPath || !(await pathExists(bridgesPath))) {
-    return result;
-  }
-
-  const entries = await readdir(bridgesPath);
-  const cssFiles = entries.filter((entry) => entry.endsWith('.css'));
-
-  await Promise.all(
-    cssFiles.map(async (entry) => {
-      const bridge = await readBridgeFile(
-        bridgesPath,
-        entry.replace(/\.css$/, ''),
-      );
-      if (bridge) {
-        Object.assign(result, bridge);
+    filterTokens(collection, source.include).forEach(([key, token]) => {
+      // Из набора primitives в CSS выводим только alpha (в color-файлы,
+      // с переименованием --alpha-N -> --color-alpha-N). Остальные примитивы
+      // не выводятся: ссылки на них инлайнятся в значение.
+      if (isPrimitives && !key.startsWith(ALPHA_TOKEN_PREFIX)) {
+        return;
       }
-    }),
-  );
+      const name = isPrimitives ? renameAlphaVar(token.cssName) : token.cssName;
+      declarations[name] = resolveTokenValue(
+        token,
+        mode,
+        tokenIndex,
+        source.stringFormat,
+      );
 
-  return result;
+      if (token.type === 'string' && token.cssName.includes('font-family')) {
+        const family = getFirstFontFamily(
+          `${getResolvedValue(token, mode) ?? ''}`,
+        );
+        if (family) {
+          fontFamilies.add(family);
+        }
+      }
+    });
+  });
+
+  target.declarations.forEach((declaration) => {
+    const value = resolveDeclarationValue(declaration, tokenIndex);
+    if (value) {
+      declarations[declaration.name] = value;
+    }
+
+    const ref = declaration.value.reference;
+    if (ref && ref.includes('text/font-stack/')) {
+      const fontStackToken = tokenIndex.get(ref);
+      if (fontStackToken) {
+        const family = getFirstFontFamily(
+          `${getResolvedValue(fontStackToken.token) ?? ''}`,
+        );
+        if (family) {
+          fontFamilies.add(family);
+        }
+      }
+    }
+  });
+
+  return { target, declarations, fontFamilies };
 };
 
-export const ObjectToCss = (obj: Record<string, string>, name: string) =>
-  `.${name}{` +
-  `\n${Object.keys(obj)
-    .map((key) => `${key}: ${obj[key]};`)
+// ---------------------------------------------------------------------------
+// Вывод CSS
+// ---------------------------------------------------------------------------
+
+/**
+ * Формирует CSS-блок селектора с объявлениями переменных.
+ */
+export const formatCss = (
+  selector: string,
+  declarations: Record<string, string>,
+): string =>
+  `${selector}{` +
+  `\n${Object.keys(declarations)
+    .sort()
+    .map((key) => `${key}: ${declarations[key]};`)
     .join('\n')}` +
   `\n}`;
+
+// ---------------------------------------------------------------------------
+// Основная функция генерации
+// ---------------------------------------------------------------------------
 
 /**
  * Опции генерации тем. Совпадают с флагами CLI-команды.
  */
 export type GenerateThemeOptions = {
   path: string;
-  file: string;
   output: string;
-  bridges: string;
   fonts: string;
-  addLegacyBridge: boolean;
-  clean: boolean;
+  file?: string;
+  clean?: boolean;
 };
 
 /**
@@ -516,19 +711,23 @@ export type GenerateThemeOptions = {
  */
 export type LogFn = (message: string) => void;
 
+const isThemeExport = (data: any): data is ThemeExport =>
+  Boolean(
+    data &&
+    data.collections &&
+    data.exports &&
+    data.exports.css &&
+    data.exports.css.targets,
+  );
+
 /**
- * Ядро генератора: читает токены, собирает CSS-переменные, применяет мосты,
- * генерирует @font-face и пишет результат в папку экспорта. Вынесено из
- * CLI-команды отдельной функцией, чтобы её можно было покрывать тестами
- * без запуска @oclif.
+ * Ядро генератора: читает токены в формате consta-theme, собирает CSS-переменные
+ * по exports.css.targets, генерирует @font-face и пишет результат в папку экспорта.
  */
 export const generateTheme = async (
   options: GenerateThemeOptions,
   log: LogFn,
 ): Promise<void> => {
-  // Из --path берутся все файлы с расширением .tokens.json. Токены из всех
-  // файлов объединяются в единый словарь themeJs и раскладываются по
-  // модификаторам независимо от количества входных файлов.
   const tokenFiles = (await readdir(options.path)).filter((entry) =>
     entry.endsWith('.tokens.json'),
   );
@@ -537,36 +736,10 @@ export const generateTheme = async (
     throw new Error(`No *.tokens.json files found in "${options.path}".`);
   }
 
-  const themeJs: ThemeJs = {};
-
-  await Promise.all(
-    tokenFiles.map(async (tokenFile) => {
-      const data = await readJSON(join(options.path, tokenFile));
-      log(`parsing ${tokenFile} ...`);
-      collectTokens(data, [], themeJs);
-    }),
-  );
-
-  const cssFiles = Object.keys(themeJs);
-
-  if (options.addLegacyBridge) {
-    // Мост совместимости: объединяем все cssBridges/*.css в отдельный
-    // модификатор bridge (файл Theme_bridge_default.css).
-    // Модификатор base при этом обрабатывается как обычно.
-    const bridgeVars = await readAllBridgeFiles(options.bridges);
-    if (Object.keys(bridgeVars).length > 0) {
-      themeJs[THEME_BRIDGE_FILE] = bridgeVars;
-      cssFiles.push(THEME_BRIDGE_FILE);
-    }
-  }
-
-  log(`detected theme files: ${cssFiles.join(', ')}`);
-
-  // При необходимости полностью очищаем папку экспорта,
-  // чтобы удалить устаревшие файлы прошлых запусков.
   const outputPathDir = join(options.output);
-  await ensureDir(outputPathDir);
 
+  // При необходимости полностью очищаем папку экспорта.
+  await ensureDir(outputPathDir);
   if (options.clean) {
     const existing = await readdir(outputPathDir);
     await Promise.all(
@@ -579,145 +752,91 @@ export const generateTheme = async (
     );
   }
 
-  // Собираем @font-face для всех модификаторов, где объявлены переменные
-  // семейства шрифтов (в имени переменной есть и "typo", и "family") со
-  // значением — прямым литеральным списком семейств ("Inter, ...").
-  // Шрифты копируются только в те файлы, где семейство прописано
-  // непосредственно; файлы, где значение является ссылкой на другую
-  // переменную (var(--base-typo-family-primary)), пропускаются — шрифт
-  // подхватится из файла, где переменная объявлена литерально.
-  const fontFacesByFile: Record<string, string> = {};
+  let generated = 0;
 
   await Promise.all(
-    cssFiles.map(async (fileName) => {
-      const declarations = themeJs[fileName];
-      const families = new Set<string>();
-
-      Object.keys(declarations).forEach((varName) => {
-        if (!isTypoFamilyVar(varName)) {
-          return;
-        }
-        const family = getFirstFontFamily(declarations[varName]);
-        if (family) {
-          families.add(family);
-        }
-      });
-
-      if (families.size === 0) {
+    tokenFiles.map(async (tokenFile) => {
+      const data = await readJSON(join(options.path, tokenFile));
+      if (!isThemeExport(data)) {
+        log(`skipping ${tokenFile}: not a consta-theme v3 export`);
         return;
       }
 
-      // Шрифты модификатора кладём в его собственную подпапку экспорта,
-      // рядом с CSS-файлом, который на них ссылается.
-      const modifier = getModifier(fileName);
-      const fontOutputDir = join(outputPathDir, `_${modifier}`);
-      await ensureDir(fontOutputDir);
-      const copiedFonts = new Set<string>();
+      log(`parsing ${tokenFile} ...`);
 
-      const familyList = [...families];
-      const blocksResults = await Promise.all(
-        familyList.map(async (family) => {
-          const faces: string[] = [];
-          const copyTasks: Array<Promise<void>> = [];
+      const targets = data.exports!.css!.targets!;
+      const tokenIndex = buildTokenIndex(data.collections);
 
-          const filesByWeight = await collectFontFiles(options.fonts, family);
-
-          if (filesByWeight.size === 0) {
-            // Локальных файлов шрифта нет — пробуем скачать из Google Fonts,
-            // сохранить в папку fonts (кэш) и использовать для @font-face.
-            let downloaded: DownloadedGoogleFont[] = [];
-            try {
-              downloaded = await downloadGoogleFont(family, options.fonts);
-            } catch (err) {
-              log(
-                `failed to download font "${family}" from Google Fonts: ${
-                  err instanceof Error ? err.message : err
-                }`,
-              );
-            }
-            downloaded.forEach((font) => {
-              faces.push(buildSubsetFontFace(family, font));
-              const filesToCopy: Array<{
-                name: string;
-                sourcePath: string;
-              }> = [{ name: font.fileName, sourcePath: font.sourcePath }];
-              if (font.woffFileName && font.woffSourcePath) {
-                filesToCopy.push({
-                  name: font.woffFileName,
-                  sourcePath: font.woffSourcePath,
-                });
-              }
-              filesToCopy.forEach(({ name, sourcePath }) => {
-                if (copiedFonts.has(name)) {
-                  return;
-                }
-                copiedFonts.add(name);
-                copyTasks.push(copy(sourcePath, join(fontOutputDir, name)));
-              });
-            });
-            if (downloaded.length > 0) {
-              log(`downloaded "${family}" from Google Fonts`);
-            }
-            await Promise.all(copyTasks);
-            return faces;
-          }
-
-          filesByWeight.forEach((files, weight) => {
-            faces.push(buildFontFace(family, weight, files));
-            files.forEach((file) => {
-              if (copiedFonts.has(file.name)) {
-                return;
-              }
-              copiedFonts.add(file.name);
-              copyTasks.push(
-                copy(file.sourcePath, join(fontOutputDir, file.name)),
-              );
-            });
-          });
-
-          await Promise.all(copyTasks);
-          return faces;
-        }),
+      const builtTargets = Object.values(targets).map((target) =>
+        buildTarget(target, data, tokenIndex),
       );
 
-      const blocks: string[] = [];
-      blocksResults.forEach((faces) => {
-        blocks.push(...faces);
-      });
+      log(
+        `detected theme files: ${builtTargets
+          .map((built) => built.target.file)
+          .join(', ')}`,
+      );
 
-      if (blocks.length > 0) {
-        fontFacesByFile[fileName] = blocks.join('\n\n');
-      }
+      await Promise.all(
+        builtTargets.map(async (built) => {
+          if (Object.keys(built.declarations).length === 0) {
+            log(`skipping ${built.target.file}: no declarations`);
+            return;
+          }
+          const outputFile = join(outputPathDir, built.target.file);
+          const fontOutputDir = dirname(outputFile);
+          await ensureDir(fontOutputDir);
+
+          // @font-face для семейств, встречающихся в файле.
+          let fontCss = '';
+          if (built.fontFamilies.size > 0) {
+            const copiedFonts = new Set<string>();
+            const blocks: string[] = [];
+            const facesByFamily = await Promise.all(
+              [...built.fontFamilies].map((family) =>
+                buildFontFacesForFamily(
+                  family,
+                  options.fonts,
+                  fontOutputDir,
+                  copiedFonts,
+                  log,
+                ),
+              ),
+            );
+            facesByFamily.forEach((faces) => blocks.push(...faces));
+            if (blocks.length > 0) {
+              fontCss = blocks.join('\n\n');
+              log(
+                `generated @font-face for "${built.target.file}": ${[
+                  ...built.fontFamilies,
+                ].join(', ')}`,
+              );
+            }
+          }
+
+          const css = formatCss(built.target.selector, built.declarations);
+          const content = fontCss ? `${fontCss}\n\n${css}` : css;
+
+          if (await pathExists(outputFile)) {
+            await remove(outputFile);
+          }
+          await writeFile(outputFile, content);
+          generated += 1;
+        }),
+      );
     }),
   );
 
-  if (Object.keys(fontFacesByFile).length > 0) {
-    log(`generated @font-face for: ${Object.keys(fontFacesByFile).join(', ')}`);
+  if (generated === 0) {
+    throw new Error(
+      `No consta-theme v3 exports found in "${options.path}" (*.tokens.json with exports.css.targets).`,
+    );
   }
-
-  await Promise.all(
-    cssFiles.map(async (fileName) => {
-      // Раскладываем выходные CSS по подпапкам модификаторов:
-      // Theme_color_light.css -> _color/Theme_color_light.css.
-      const modifierDir = join(outputPathDir, `_${getModifier(fileName)}`);
-      await ensureDir(modifierDir);
-
-      const outputPathFile = join(modifierDir, `${fileName}.css`);
-      if (await pathExists(outputPathFile)) {
-        await remove(outputPathFile);
-      }
-
-      const css = fontFacesByFile[fileName]
-        ? `${fontFacesByFile[fileName]}\n\n${ObjectToCss(
-            themeJs[fileName],
-            fileName,
-          )}`
-        : ObjectToCss(themeJs[fileName], fileName);
-
-      await writeFile(outputPathFile, css);
-    }),
-  );
 };
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
 
 class GenerateCommand extends Command {
   async run() {
@@ -754,22 +873,12 @@ GenerateCommand.flags = {
     description: 'The output path',
     default: 'src/theme',
   }),
-  bridges: flags.string({
-    description: 'Path to the folder with CSS bridge files (<modifier>.css)',
-    // Путь указывается относительно файла скрипта (__dirname),
-    // чтобы не зависеть от директории запуска.
-    default: join(__dirname, 'cssBridges'),
-  }),
   fonts: flags.string({
     description:
       'Path to the folder with font files (searched for @font-face generation)',
     // Папка шрифтов: по умолчанию <скрипт>/fonts. Внутри могут лежать как
     // файлы напрямую, так и подпапки с именами семейств (fonts/Inter/...).
     default: join(__dirname, 'fonts'),
-  }),
-  addLegacyBridge: flags.boolean({
-    description: 'Add legacy bridge and distribute base variables',
-    default: false,
   }),
   clean: flags.boolean({
     description: 'Clean the export directory before generation',
@@ -781,9 +890,7 @@ type CiFlags = {
   path: string;
   file: string;
   output: string;
-  bridges: string;
   fonts: string;
-  addLegacyBridge: boolean;
   clean: boolean;
 };
 
