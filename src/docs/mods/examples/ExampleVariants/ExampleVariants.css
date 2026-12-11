@@ -33,11 +33,10 @@
       bottom: 0;
       width: 70%;
       height: 100%;
-      background:
-        linear-gradient(
-          var(--color-bg-stripe) 33%,
-          var(--color-bg-ghost) 33%
-        );
+      background: linear-gradient(
+        var(--color-bg-stripe) 33%,
+        var(--color-bg-ghost) 33%
+      );
       transform: translate(35%, 30%) rotate(-45deg);
     }
 
