@@ -9,17 +9,15 @@ import '##/Theme_color_highlightsRedDefault';
 import '##/Theme_color_highlightsYellowDark';
 import '##/Theme_color_highlightsYellowDefault';
 
-export const data = {
-  color: [
-    'highlightsBlueDark',
-    'highlightsBlueDefault',
-    'highlightsGreenDark',
-    'highlightsGreenDefault',
-    'highlightsOrangeDark',
-    'highlightsOrangeDefault',
-    'highlightsRedDark',
-    'highlightsRedDefault',
-    'highlightsYellowDark',
-    'highlightsYellowDefault',
-  ],
-};
+export const colors = [
+  'highlightsBlueDark',
+  'highlightsBlueDefault',
+  'highlightsGreenDark',
+  'highlightsGreenDefault',
+  'highlightsOrangeDark',
+  'highlightsOrangeDefault',
+  'highlightsRedDark',
+  'highlightsRedDefault',
+  'highlightsYellowDark',
+  'highlightsYellowDefault',
+];
