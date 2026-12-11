@@ -1,0 +1,29 @@
+.Theme_shadow_gpnDefault{
+--shadow-group: var(--shadow-group-1-offset-x) var(--shadow-group-1-offset-y) var(--shadow-group-1-blur) var(--shadow-group-1-spread) var(--color-shadow-group-1), var(--shadow-group-2-offset-x) var(--shadow-group-2-offset-y) var(--shadow-group-2-blur) var(--shadow-group-2-spread) var(--color-shadow-group-2);
+--shadow-group-1-blur: 3px;
+--shadow-group-1-offset-x: 0px;
+--shadow-group-1-offset-y: 1px;
+--shadow-group-1-spread: 0px;
+--shadow-group-2-blur: 8px;
+--shadow-group-2-offset-x: 0px;
+--shadow-group-2-offset-y: 2px;
+--shadow-group-2-spread: 0px;
+--shadow-layer: var(--shadow-layer-1-offset-x) var(--shadow-layer-1-offset-y) var(--shadow-layer-1-blur) var(--shadow-layer-1-spread) var(--color-shadow-layer-1), var(--shadow-layer-2-offset-x) var(--shadow-layer-2-offset-y) var(--shadow-layer-2-blur) var(--shadow-layer-2-spread) var(--color-shadow-layer-2);
+--shadow-layer-1-blur: 6px;
+--shadow-layer-1-offset-x: 0px;
+--shadow-layer-1-offset-y: 2px;
+--shadow-layer-1-spread: 0px;
+--shadow-layer-2-blur: 24px;
+--shadow-layer-2-offset-x: 0px;
+--shadow-layer-2-offset-y: 8px;
+--shadow-layer-2-spread: 0px;
+--shadow-modal: var(--shadow-modal-1-offset-x) var(--shadow-modal-1-offset-y) var(--shadow-modal-1-blur) var(--shadow-modal-1-spread) var(--color-shadow-modal-1), var(--shadow-modal-2-offset-x) var(--shadow-modal-2-offset-y) var(--shadow-modal-2-blur) var(--shadow-modal-2-spread) var(--color-shadow-modal-2);
+--shadow-modal-1-blur: 12px;
+--shadow-modal-1-offset-x: 0px;
+--shadow-modal-1-offset-y: 4px;
+--shadow-modal-1-spread: 0px;
+--shadow-modal-2-blur: 48px;
+--shadow-modal-2-offset-x: 0px;
+--shadow-modal-2-offset-y: 16px;
+--shadow-modal-2-spread: 0px;
+}
