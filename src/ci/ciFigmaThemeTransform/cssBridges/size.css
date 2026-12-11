@@ -5,6 +5,7 @@
    Исходники: Theme_size_gpnDefault.css и Theme.css (@consta/uikit 5.33.3).
    Старые --size-text-* / --line-height-text-* / --font-weight-text-* —
    примитивная шкала, мост ведёт на --base-typo-*. Значения совпадают 1:1. */
+
 :root {
   /* Кегль */
   --size-text-2xs: var(--base-typo-size-2xs);

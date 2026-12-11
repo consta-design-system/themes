@@ -5,6 +5,7 @@
    Исходник: Theme_space_gpnDefault.css (@consta/uikit 5.33.3).
    Старая шкала --space-* — примитив, а не семантика, поэтому мост ведёт
    на примитивный слой --base-space-*. Значения совпадают 1:1. */
+
 :root {
   --space-3xs: var(--base-space-3xs);
   --space-2xs: var(--base-space-2xs);

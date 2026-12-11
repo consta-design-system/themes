@@ -8,6 +8,7 @@
    label,caption,display,code} внутри ссылаются на те же примитивы —
    используйте их в новом коде вместо --font-primary.
    @font-face остаётся на стороне uikit, мост его не переопределяет. */
+
 :root {
   --font-primary: var(--base-typo-family-primary);
   --font-mono: var(--base-typo-family-mono);

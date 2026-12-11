@@ -380,9 +380,8 @@ export const setColorCssVariables = (
   themeJs[fileName][`${varName}-c`] = chroma;
   themeJs[fileName][`${varName}-h`] = hue;
   themeJs[fileName][`${varName}-a`] = alpha;
-  themeJs[fileName][
-    varName
-  ] = `oklch(var(${varName}-l) var(${varName}-c) var(${varName}-h) / var(${varName}-a))`;
+  themeJs[fileName][varName] =
+    `oklch(var(${varName}-l) var(${varName}-c) var(${varName}-h) / var(${varName}-a))`;
 };
 
 /**

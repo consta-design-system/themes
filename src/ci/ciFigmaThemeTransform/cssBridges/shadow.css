@@ -8,6 +8,7 @@
    --color-shadow-{group,layer,modal}-{1,2} из color.css здесь не нужны
    (они остаются только для кода, который собирает тени вручную).
    Геометрия теней совпадает со старой один в один. */
+
 :root {
   --shadow-group: var(--shadow-global-group); /* level-1 */
   --shadow-layer: var(--shadow-global-layer); /* level-2 */

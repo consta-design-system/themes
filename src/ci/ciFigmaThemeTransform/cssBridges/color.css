@@ -1,6 +1,7 @@
 /* Мост совместимости для модификатора color.
    Старые CSS-переменные ссылаются на новые из этого модификатора.
    Файл подключается генератором автоматически, если существует. */
+
 :root {
   --color-bg-default: var(--color-global-surface-view-primary);
   --color-bg-secondary: var(--color-global-surface-view-secondary);
@@ -18,7 +19,6 @@
   --color-bg-warning: var(--color-global-surface-strong-warning);
   --color-bg-alert: var(--color-global-surface-strong-alert);
   --color-bg-critical: var(--color-global-surface-strong-alert);
-
   --color-typo-primary: var(--color-global-typo-view-primary);
   --color-typo-secondary: var(--color-global-typo-view-secondary);
   --color-typo-ghost: var(--color-global-typo-view-ghost);
@@ -33,18 +33,15 @@
   --color-typo-link: var(--color-global-typo-view-brand);
   --color-typo-link-minor: var(--color-global-typo-view-secondary);
   --color-typo-link-hover: var(--color-global-typo-view-brand);
-
   --color-scroll-bg: var(--color-global-border-view-secondary);
   --color-scroll-thumb: var(--color-global-border-view-primary);
   --color-scroll-thumb-hover: var(--color-control-border-strong-normal-hover);
-
   --color-shadow-group-1: var(--shadow-group);
   --color-shadow-group-2: var(--shadow-group);
   --color-shadow-layer-1: var(--shadow-layer);
   --color-shadow-layer-2: var(--shadow-layer);
   --color-shadow-modal-1: var(--shadow-modal);
   --color-shadow-modal-2: var(--shadow-modal);
-
   --color-control-bg-default: var(--color-input-surface-subtle-default);
   --color-control-typo-default: var(--color-input-typo-value-default);
   --color-control-typo-placeholder: var(--color-input-typo-placeholder-default);
