@@ -33,7 +33,7 @@
     "pre-build": "node scripts/preBuild.js --config=scripts/generateReExportsConfig.js && yarn lint",
     "build:css": "cross-env NODE_ENV=buildProduction postcss src/**/*.css --base src --dir dist && node ./scripts/rm.js --path=./dist/__mocks__",
     "build:js": "cross-env NODE_ENV=buildProduction BUILDING_JS=true babel --extensions .ts,.tsx --config-file ./babel.config.js --source-maps --out-dir dist/ ./src",
-    "build:types": "cross-env NODE_ENV=buildProduction tsc --declaration --outDir dist/ --emitDeclarationOnly -p tsconfig.build.json && node ./scripts/copy.js --src=./tsconfig.json --dest=./dist/tsconfig.json && tsconfig-replace-paths -p ./dist/tsconfig.json -s ./dist/__internal__ -o ./dist/__internal__ && node ./scripts/rm.js --path=./dist/tsconfig.json",
+    "build:types": "cross-env NODE_ENV=buildProduction tsc --declaration --outDir dist --emitDeclarationOnly -p tsconfig.build.json && tsconfig-replace-paths --project tsconfig.build.json --src ./src --out ./dist",
     "build:package.json": "node scripts/prepare-package-json.js",
     "build:reexports": "node scripts/generateReExports.js --config=scripts/generateReExportsConfig.js",
     "build:copy-assets": "node scripts/copyAssets.js",
